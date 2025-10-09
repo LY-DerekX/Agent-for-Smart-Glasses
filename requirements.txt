@@ -1,0 +1,18 @@
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch==2.2.1+cu121
+torchvision==0.17.1+cu121
+torchaudio==2.2.1+cu121
+numpy>=1.23
+opencv-python>=4.8
+ultralytics>=8.1
+clip @ git+https://github.com/openai/CLIP.git
+librosa>=0.10
+networkx>=3.1
+Pillow>=10.0
+SpeechRecognition>=3.10
+PyAudio>=0.2.13
+pyttsx3>=2.90
+pygatt>=4.0.5
+soundfile>=0.12
+numba>=0.57
+scipy>=1.11

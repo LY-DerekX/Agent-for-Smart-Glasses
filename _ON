@@ -1,0 +1,18 @@
+"""
+Causal scene evaluation harness for Vertical_Agent_V4.
+
+The tool records short windows of video, aggregates perception features
+via VisualPerceptionPipeline, and scores them with CausalSceneReasoner.
+It reports per-scenario causal explanations, counterfactuals, and
+summary statistics for quick regression checks.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from types import Modu
