@@ -1,8 +1,10 @@
-"""Comprehensive evaluation for the Oraitec Vertical Agent V4 (TarsAgent).
+"""Comprehensive evaluation for the Oraitec Vertical Agent V5 (TarsAgent).
 
 This evaluation script exercises the full TarsAgent functionality including:
 - HRV monitoring and wake-up triggering
 - Audio-visual environment analysis with causal reasoning
+- Enhanced room recognition (bedroom, kitchen, living room)
+- Room-specific object detection (bed, couch, refrigerator, etc.)
 - Scene graph construction and affective analysis
 - Speech recognition and text-to-speech response
 - DeepSORT tracking and motion detection
@@ -28,7 +30,8 @@ import numpy as np
 import speech_recognition as sr
 
 
-LOG_PATH = Path(__file__).resolve().parent / "vertical_agent_v4_eval.log"
+LOG_PATH = Path(__file__).resolve().parents[1] / "logs" / "vertical_agent_v5_eval.log"
+LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -40,15 +43,15 @@ logging.basicConfig(
 LOGGER = logging.getLogger("TarsAgentEval")
 
 
-PREVIEW_WINDOW_TITLE = "TarsAgent V4 Evaluation - Live Preview"
+PREVIEW_WINDOW_TITLE = "TarsAgent V5 Evaluation - Live Preview"
 
 VERTICAL_AGENT_PATH = (
-    Path(__file__).resolve().parents[1] / "inference" / "Vertical_Agent_V4.py"
+    Path(__file__).resolve().parents[2] / "inference" / "Vertical_Agent_V5.py"
 )
 
 
 def _load_vertical_agent() -> ModuleType:
-    """Dynamically load the Vertical Agent V4 definitions."""
+    """Dynamically load the Vertical Agent V5 definitions."""
     if not VERTICAL_AGENT_PATH.exists():
         raise FileNotFoundError(f"Vertical agent module not found: {VERTICAL_AGENT_PATH}")
 
@@ -286,8 +289,66 @@ class TarsAgentEvaluator:
         causal_prob = causal_out.get("prob", 0.0)
         self._causal_predictions.append(f"{causal_scene}@{causal_prob:.2f}")
 
-        LOGGER.info(f"Causal prediction: scene={causal_scene}, prob={causal_prob:.2f}")
+        # Enhanced room recognition logging
+        LOGGER.info("=" * 80)
+        LOGGER.info("🎯 CAUSAL SCENE REASONING RESULTS")
+        LOGGER.info("=" * 80)
+        LOGGER.info(f"Predicted Scene: {causal_scene.upper()}")
+        LOGGER.info(f"Confidence: {causal_prob:.1%}")
+        LOGGER.info("")
+
+        # Show room-specific object detection results
+        bedroom_hits = video_feats.get("bedroom_hits_total", 0)
+        living_room_hits = video_feats.get("living_room_hits_total", 0)
+        kitchen_hits = video_feats.get("kitchen_hits_total", 0)
+        home_hits = video_feats.get("home_hits_total", 0)
+
+        LOGGER.info("Room-Specific Object Detection:")
+        LOGGER.info(f"  🛏️  Bedroom objects (bed): {bedroom_hits}")
+        LOGGER.info(f"  🛋️  Living room objects (couch/sofa): {living_room_hits}")
+        LOGGER.info(f"  🍳 Kitchen objects (refrigerator/oven): {kitchen_hits}")
+        LOGGER.info(f"  🏠 General home objects: {home_hits}")
+        LOGGER.info("")
+
+        # Show all scene probabilities
+        all_scores = causal_out.get("all_scores", {})
+        if all_scores:
+            LOGGER.info("All Scene Probabilities:")
+            sorted_scenes = sorted(all_scores.items(), key=lambda x: x[1]["prob"], reverse=True)
+            for scene_name, scene_data in sorted_scenes[:5]:  # Top 5
+                prob = scene_data["prob"]
+                marker = "👉" if scene_name == causal_scene else "  "
+                LOGGER.info(f"  {marker} {scene_name:20s}: {prob:6.1%}")
+            LOGGER.info("")
+
+        # Show top contributing features
+        top_causes = causal_out.get("top_causes", [])
+        if top_causes:
+            LOGGER.info("Top Contributing Features:")
+            for i, cause in enumerate(top_causes[:3], 1):  # Top 3
+                feat_name = cause.get("feature", "unknown")
+                description = cause.get("description", feat_name)
+                delta = cause.get("delta", 0.0)
+                value = cause.get("value", 0.0)
+                LOGGER.info(f"  {i}. {description}")
+                LOGGER.info(f"     Feature: {feat_name}, Value: {value:.2f}, Contribution: +{delta:.2f}")
+            LOGGER.info("")
+
+        # Show counterfactuals (what-if analysis)
+        counterfactuals = causal_out.get("counterfactuals", [])
+        if counterfactuals:
+            LOGGER.info("Counterfactual Analysis (What if we remove each feature?):")
+            for cf in counterfactuals[:3]:  # Top 3
+                feat_name = cf.get("feature", "unknown")
+                description = cf.get("description", feat_name)
+                prob_after = cf.get("prob_after", 0.0)
+                delta = cf.get("delta", 0.0)
+                LOGGER.info(f"  Without '{description}': {prob_after:.1%} (change: {delta:+.1%})")
+            LOGGER.info("")
+
+        LOGGER.info("=" * 80)
         LOGGER.info(f"Video summary: {video_text}")
+        LOGGER.info("=" * 80)
 
         # Store visual insights from cache (all keyframes)
         if hasattr(self.visual_pipeline, 'cache') and self.visual_pipeline.cache:
@@ -357,10 +418,28 @@ class TarsAgentEvaluator:
     def run(self) -> EvaluationSummary:
         """Execute comprehensive TarsAgent evaluation."""
 
-        LOGGER.info(
-            "Starting TarsAgent V4 evaluation - testing HRV monitoring, causal reasoning, "
-            "and environment analysis. Press Ctrl+C to abort."
-        )
+        LOGGER.info("=" * 80)
+        LOGGER.info("TarsAgent V5 Comprehensive Evaluation")
+        LOGGER.info("=" * 80)
+        LOGGER.info("")
+        LOGGER.info("This evaluation will test:")
+        LOGGER.info("  ✅ HRV monitoring and wake-up triggering")
+        LOGGER.info("  ✅ Enhanced room recognition (bedroom, kitchen, living room)")
+        LOGGER.info("  ✅ Room-specific object detection (bed, couch, refrigerator, etc.)")
+        LOGGER.info("  ✅ Causal scene reasoning with explanations")
+        LOGGER.info("  ✅ Audio-visual environment analysis")
+        LOGGER.info("  ✅ Speech recognition (ASR)")
+        LOGGER.info("  ✅ DeepSORT/IOU tracking")
+        LOGGER.info("")
+        LOGGER.info("💡 Tips for better room recognition:")
+        LOGGER.info("  - Bedroom: Position camera to show your bed")
+        LOGGER.info("  - Living room: Show your couch or sofa")
+        LOGGER.info("  - Kitchen: Show refrigerator, oven, or microwave")
+        LOGGER.info("  - Ensure good lighting and clear view of furniture/appliances")
+        LOGGER.info("")
+        LOGGER.info("Press Ctrl+C to abort.")
+        LOGGER.info("=" * 80)
+        LOGGER.info("")
         start_time = time.time()
 
         self._frame_insights.clear()
@@ -484,13 +563,15 @@ class TarsAgentEvaluator:
 
     @staticmethod
     def render_report(summary: EvaluationSummary) -> str:
-        """Create a comprehensive report for TarsAgent V4 evaluation."""
+        """Create a comprehensive report for TarsAgent V5 evaluation."""
 
         top_scenes = "None" if not summary.top_scene_labels else ", ".join(summary.top_scene_labels)
         causal_scenes = "None" if not summary.causal_scene_predictions else ", ".join(summary.causal_scene_predictions)
 
         lines = [
-            "\n=== TarsAgent V4 Evaluation Report ===",
+            "\n" + "=" * 80,
+            "TarsAgent V5 Evaluation Report",
+            "=" * 80,
             f"Duration                : {summary.duration_seconds:.1f} s",
             f"Tracker type            : {summary.tracker_type}",
             "",
@@ -514,30 +595,21 @@ class TarsAgentEvaluator:
             "--- Causal Scene Reasoning ---",
             f"Causal predictions      : {causal_scenes}",
             "",
-            "Video highlights:",
+            "💡 Note: Detailed room recognition results (bedroom/kitchen/living room)",
+            "   with object detection and counterfactual analysis are shown above",
+            "   in the real-time analysis output.",
         ]
-        if summary.video_highlights:
-            lines.extend(f"  - {entry}" for entry in summary.video_highlights)
-        else:
-            lines.append("  - None observed")
-
-        lines.append("")
-        lines.append("Audio transcripts:")
-        if summary.audio_transcripts:
-            lines.extend(f"  - {entry}" for entry in summary.audio_transcripts)
-        else:
-            lines.append("  - None captured")
 
         return "\n".join(lines)
 
 
 def main() -> None:
-    """Main entry point for TarsAgent V4 evaluation."""
+    """Main entry point for TarsAgent V5 evaluation."""
     evaluator = TarsAgentEvaluator(
         sample_duration=15.0,
         hrv_threshold=110,
         batch_time=10,
-        tracker_type="deepsort",
+        tracker_type="deepsort",  # Use "iou" for faster testing
         show_preview=False,
     )
     summary = evaluator.run()

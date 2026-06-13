@@ -27,7 +27,8 @@ import numpy as np
 import speech_recognition as sr
 
 
-LOG_PATH = Path(__file__).resolve().parent / "vertical_agent_av_probe.log"
+LOG_PATH = Path(__file__).resolve().parents[1] / "logs" / "vertical_agent_av_probe.log"
+LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -42,7 +43,7 @@ LOGGER = logging.getLogger("EmpathicAVProbe")
 PREVIEW_WINDOW_TITLE = "Empathic A/V Probe - Live Preview"
 
 VERTICAL_AGENT_PATH = (
-    Path(__file__).resolve().parents[1] / "inference" / "Vertical_Agent_V3.py"
+    Path(__file__).resolve().parents[2] / "inference" / "Vertical_Agent_V3.py"
 )
 
 

@@ -22,7 +22,7 @@ from ultralytics import YOLO
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 MODELS_DIR = BASE_DIR / "models"
-DEFAULT_YOLO_MODEL_PATH = MODELS_DIR / "yolo11n.pt"
+DEFAULT_YOLO_MODEL_PATH = MODELS_DIR / "yolo12s.pt"
 
 try:
     import clip
@@ -598,6 +598,10 @@ class VisualPerceptionPipeline:
         self.keyframe_min_interval = keyframe_min_interval
         self.screen_classes = {"laptop", "tv", "cell phone", "keyboard", "mouse"}
         self.nature_classes = {"potted plant"}
+        # NEW: Room-specific object classes for enhanced scene recognition
+        self.bedroom_classes = {"bed"}
+        self.living_room_classes = {"couch", "sofa", "chair"}  # YOLO uses "couch" not "sofa"
+        self.kitchen_classes = {"refrigerator", "oven", "microwave", "sink", "toaster"}
         # Rolling buffers for crowd metrics
         from collections import deque
 
@@ -607,7 +611,7 @@ class VisualPerceptionPipeline:
         # Stream inference toggle
         self.use_stream_predict = bool(use_stream_predict)
         self.sports_cues = {"sports ball", "tennis racket", "baseball bat", "frisbee", "skateboard", "bicycle", "snowboard", "surfboard"}
-        self.home_cues = {"bed", "sofa", "dining table", "tv"}
+        self.home_cues = {"bed", "sofa", "couch", "dining table", "tv"}  # Updated to include couch
         self._prev_key_gray: Optional[np.ndarray] = None
 
     @staticmethod
@@ -677,6 +681,10 @@ class VisualPerceptionPipeline:
             natural_cnt = sum(1 for t in tracks if t["cls"] in self.nature_classes)
             sports_hits = sum(1 for t in tracks if t["cls"] in self.sports_cues)
             home_hits = sum(1 for t in tracks if t["cls"] in self.home_cues)
+            # NEW: Count room-specific objects for enhanced scene recognition
+            bedroom_hits = sum(1 for t in tracks if t["cls"] in self.bedroom_classes)
+            living_room_hits = sum(1 for t in tracks if t["cls"] in self.living_room_classes)
+            kitchen_hits = sum(1 for t in tracks if t["cls"] in self.kitchen_classes)
             gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
             motion_intensity = 0.0 if self._prev_key_gray is None else float(np.mean(cv2.absdiff(gray, self._prev_key_gray)))
             self._prev_key_gray = gray
@@ -708,6 +716,10 @@ class VisualPerceptionPipeline:
                 "sports_hits": int(sports_hits),
                 "home_hits": int(home_hits),
                 "motion_intensity": float(motion_intensity),
+                # NEW: Room-specific object counts
+                "bedroom_hits": int(bedroom_hits),
+                "living_room_hits": int(living_room_hits),
+                "kitchen_hits": int(kitchen_hits),
             }
             self.cache.append(summary)
 
@@ -762,6 +774,15 @@ class VisualPerceptionPipeline:
                 return cnt.most_common(1)[0][0]
             return "unknown"
 
+        def scene_distribution() -> Dict[str, float]:
+            """Calculate the proportion of each scene type in the window."""
+            scenes = [r["scene_type"] for r in recs]
+            if not scenes:
+                return {}
+            cnt = Counter(scenes)
+            total = len(scenes)
+            return {scene: count / total for scene, count in cnt.items()}
+
         uniq_ids = set()
         for r in recs:
             for pid in r.get("people_ids", []):
@@ -779,11 +800,25 @@ class VisualPerceptionPipeline:
 
         sports_hits_total = int(sum(int(r.get("sports_hits", 0)) for r in recs))
         home_hits_total = int(sum(int(r.get("home_hits", 0)) for r in recs))
+        # NEW: Aggregate room-specific object counts
+        bedroom_hits_total = int(sum(int(r.get("bedroom_hits", 0)) for r in recs))
+        living_room_hits_total = int(sum(int(r.get("living_room_hits", 0)) for r in recs))
+        kitchen_hits_total = int(sum(int(r.get("kitchen_hits", 0)) for r in recs))
+        # NEW: Average CLIP scene confidence
+        scene_conf_mean = mean_or_zero("scene_conf")
+        # NEW: Scene distribution (proportion of each scene type)
+        scene_dist = scene_distribution()
+
         feats_extra = {
             "io_score_mean": mean_or_zero("io_score"),
             "motion_intensity_mean": mean_or_zero("motion_intensity"),
             "sports_hits_total": sports_hits_total,
             "home_hits_total": home_hits_total,
+            "bedroom_hits_total": bedroom_hits_total,        # NEW
+            "living_room_hits_total": living_room_hits_total, # NEW
+            "kitchen_hits_total": kitchen_hits_total,        # NEW
+            "scene_conf_mean": scene_conf_mean,              # NEW
+            "scene_dist": scene_dist,                        # NEW: Scene distribution
             "keyframe_count": int(len(recs)),
         }
 
@@ -831,6 +866,30 @@ class CausalSceneReasoner:
                 "speech": -0.8,
                 "screen": -0.5,
                 "motion": -0.4,
+                "bedroom_cues": 2.5,           # Increased: trust strong object evidence (bed is distinctive)
+                "clip_bedroom_prior": 2.5,     # Strong boost when CLIP agrees (or penalty when disagrees)
+            },
+            "living room": {
+                "home_ratio": 1.8,
+                "io_outdoor": -1.2,
+                "person": 0.3,                 # Living rooms often have people
+                "crowd": 0.1,                  # Can have small gatherings
+                "speech": 0.2,                 # Conversation area
+                "screen": 0.4,                 # TV common in living rooms
+                "motion": 0.1,
+                "living_room_cues": 2.5,       # Increased: trust strong object evidence
+                "clip_living_room_prior": 2.5, # Strong boost when CLIP agrees (or penalty when disagrees)
+            },
+            "kitchen": {
+                "home_ratio": 1.5,
+                "io_outdoor": -1.3,
+                "person": 0.2,                 # Kitchens have moderate activity
+                "crowd": -0.3,                 # Usually not crowded
+                "speech": 0.1,
+                "screen": -0.4,                # Screens less common
+                "motion": 0.3,                 # Cooking involves movement
+                "kitchen_cues": 2.8,           # Increased: kitchen appliances are very distinctive
+                "clip_kitchen_prior": 2.5,     # Strong boost when CLIP agrees (or penalty when disagrees)
             },
             "outdoor sports": {
                 "sports_ratio": 2.0,
@@ -839,6 +898,7 @@ class CausalSceneReasoner:
                 "crowd": 0.4,
                 "person": 0.3,
                 "screen": -0.2,
+                "clip_prior": 0.8,
             },
             "office workspace": {
                 "screen": 1.2,
@@ -846,12 +906,14 @@ class CausalSceneReasoner:
                 "person": 0.3,
                 "crowd": 0.2,
                 "home_ratio": -0.5,
+                "clip_office_prior": 2.0,  # Strong boost when CLIP predicts office
             },
             "home office": {
                 "screen": 0.9,
                 "home_ratio": 0.6,
                 "io_outdoor": -0.7,
                 "person": 0.2,
+                "clip_prior": 0.8,
             },
             "library": {
                 "speech": -1.0,
@@ -859,6 +921,7 @@ class CausalSceneReasoner:
                 "person": -0.3,
                 "screen": -0.2,
                 "io_outdoor": -0.3,
+                "clip_prior": 0.7,
             },
             "outdoor park": {
                 "io_outdoor": 1.0,
@@ -866,10 +929,13 @@ class CausalSceneReasoner:
                 "crowd": 0.2,
                 "motion": 0.2,
                 "screen": -0.3,
+                "clip_prior": 0.8,
             },
         }
         self.bias: Dict[str, float] = {
             "bedroom": -0.5,
+            "living room": -0.4,      # NEW
+            "kitchen": -0.4,          # NEW
             "outdoor sports": -0.6,
             "office workspace": -0.2,
             "home office": -0.3,
@@ -886,6 +952,13 @@ class CausalSceneReasoner:
             "screen": 0.1,
             "speech": 0.2,
             "natural": 0.2,
+            "bedroom_cues": 0.0,
+            "living_room_cues": 0.0,
+            "kitchen_cues": 0.0,
+            "clip_bedroom_prior": 0.0,
+            "clip_living_room_prior": 0.0,
+            "clip_kitchen_prior": 0.0,
+            "clip_office_prior": 0.0,
         }
         self.feature_text = {
             "home_ratio": "home cues dominate",
@@ -897,6 +970,13 @@ class CausalSceneReasoner:
             "screen": "screen dominance",
             "speech": "speech activity",
             "natural": "natural elements",
+            "bedroom_cues": "bed detected",
+            "living_room_cues": "sofa/couch detected",
+            "kitchen_cues": "kitchen appliances detected",
+            "clip_bedroom_prior": "CLIP predicts bedroom",
+            "clip_living_room_prior": "CLIP predicts living room",
+            "clip_kitchen_prior": "CLIP predicts kitchen",
+            "clip_office_prior": "CLIP predicts office workspace",
         }
 
     @staticmethod
@@ -921,6 +1001,94 @@ class CausalSceneReasoner:
         screen = self._clip01(float(feats.get("screen_dominance_mean", 0.0)))
         natural = self._clip01(float(feats.get("naturalness_index_mean", 0.0)) / 3.0)
         speech = self._clip01(float(audio_feats.get("A_speech_ratio", 0.0)))
+
+        # NEW: Extract room-specific object cues from YOLO detections
+        bedroom_hits = float(feats.get("bedroom_hits_total", 0))
+        living_room_hits = float(feats.get("living_room_hits_total", 0))
+        kitchen_hits = float(feats.get("kitchen_hits_total", 0))
+
+        bedroom_cues = self._clip01(bedroom_hits / float(kf))
+        living_room_cues = self._clip01(living_room_hits / float(kf))
+        kitchen_cues = self._clip01(kitchen_hits / float(kf))
+
+        # NEW: Extract CLIP scene prior using scene distribution
+        clip_scene = feats.get("scene_type_mode", "")
+        clip_conf = float(feats.get("scene_conf_mean", 0.0))
+        scene_dist = feats.get("scene_dist", {})  # Scene distribution (proportion)
+
+        # CLIP prior for each scene type
+        # Use scene distribution to give partial credit to scenes that appear in some frames
+        clip_bedroom_prior = 0.0
+        clip_living_room_prior = 0.0
+        clip_kitchen_prior = 0.0
+        clip_office_prior = 0.0
+
+        # Strategy: Use scene distribution proportion * average confidence
+        # If a scene appears in >= 20% of frames, give it positive prior
+        SCENE_THRESHOLD = 0.20  # 20% of frames
+
+        # Differentiated object thresholds based on typical object counts
+        BEDROOM_THRESHOLD = 1      # Bedrooms typically have 1-2 beds (very distinctive)
+        LIVING_ROOM_THRESHOLD = 2  # Living rooms have 2+ sofas/chairs (lowered for small living rooms)
+        KITCHEN_THRESHOLD = 3      # Kitchens have diverse appliances
+
+        bedroom_ratio = scene_dist.get("bedroom", 0.0)
+        living_room_ratio = scene_dist.get("living room", 0.0)
+        kitchen_ratio = scene_dist.get("kitchen", 0.0)
+        office_ratio = scene_dist.get("office workspace", 0.0) + scene_dist.get("home office", 0.0)
+
+        # Object-Scene Consistency Check
+        # If CLIP disagrees with strong object evidence, reduce CLIP weight and boost object weight
+        has_strong_bedroom_evidence = bedroom_hits >= BEDROOM_THRESHOLD
+        has_strong_living_room_evidence = living_room_hits >= LIVING_ROOM_THRESHOLD
+        has_strong_kitchen_evidence = kitchen_hits >= KITCHEN_THRESHOLD
+
+        # Apply CLIP priors with consistency check
+        if bedroom_ratio >= SCENE_THRESHOLD:
+            clip_bedroom_prior = self._clip01(bedroom_ratio * clip_conf)
+        elif has_strong_bedroom_evidence and bedroom_ratio < SCENE_THRESHOLD:
+            # Strong object evidence but CLIP disagrees → give partial credit
+            clip_bedroom_prior = self._clip01(0.3)
+
+        if living_room_ratio >= SCENE_THRESHOLD:
+            clip_living_room_prior = self._clip01(living_room_ratio * clip_conf)
+        elif has_strong_living_room_evidence and living_room_ratio < SCENE_THRESHOLD:
+            # Strong object evidence but CLIP disagrees → give partial credit
+            clip_living_room_prior = self._clip01(0.3)
+
+        if kitchen_ratio >= SCENE_THRESHOLD:
+            clip_kitchen_prior = self._clip01(kitchen_ratio * clip_conf)
+        elif has_strong_kitchen_evidence and kitchen_ratio < SCENE_THRESHOLD:
+            # Strong object evidence but CLIP disagrees → give partial credit
+            clip_kitchen_prior = self._clip01(0.3)
+
+        if office_ratio >= SCENE_THRESHOLD:
+            clip_office_prior = self._clip01(office_ratio * clip_conf)
+            # Suppress room predictions when office is dominant (>60%) AND no strong object evidence
+            if office_ratio > 0.6:
+                if not has_strong_bedroom_evidence:
+                    clip_bedroom_prior = -self._clip01(office_ratio * clip_conf * 0.3)
+                if not has_strong_living_room_evidence:
+                    clip_living_room_prior = -self._clip01(office_ratio * clip_conf * 0.3)
+                if not has_strong_kitchen_evidence:
+                    clip_kitchen_prior = -self._clip01(office_ratio * clip_conf * 0.3)
+
+        # Room Mutual Exclusion Logic
+        # If we have strong evidence for one room type, suppress conflicting room types
+        # This helps when YOLO misdetects objects (e.g., detects sofas in a bedroom)
+
+        if has_strong_bedroom_evidence:
+            # Bedroom detected → suppress living room (beds and sofas rarely coexist)
+            # Reduce living_room_cues by 50% to account for potential misdetections
+            living_room_cues = self._clip01(living_room_cues * 0.5)
+            # Also suppress kitchen (bedrooms and kitchens are separate)
+            kitchen_cues = self._clip01(kitchen_cues * 0.5)
+
+        if has_strong_kitchen_evidence:
+            # Kitchen detected → suppress bedroom and living room
+            bedroom_cues = self._clip01(bedroom_cues * 0.5)
+            living_room_cues = self._clip01(living_room_cues * 0.5)
+
         return {
             "home_ratio": home_ratio,
             "sports_ratio": sports_ratio,
@@ -931,6 +1099,13 @@ class CausalSceneReasoner:
             "screen": screen,
             "natural": natural,
             "speech": speech,
+            "bedroom_cues": bedroom_cues,
+            "living_room_cues": living_room_cues,
+            "kitchen_cues": kitchen_cues,
+            "clip_bedroom_prior": clip_bedroom_prior,
+            "clip_living_room_prior": clip_living_room_prior,
+            "clip_kitchen_prior": clip_kitchen_prior,
+            "clip_office_prior": clip_office_prior,
         }
 
     def explain_feature(self, name: str) -> str:
